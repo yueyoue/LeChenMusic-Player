@@ -30,6 +30,22 @@ import com.lechenmusic.ui.theme.LeChenMusicTheme
 import kotlinx.coroutines.delay
 
 class SplashActivity : ComponentActivity() {
+    // 防止「长时间后台 + 进程被系统回收视图」时 Compose 的 LaunchedEffect 未执行，
+    // 导致启动页永远停在空白背景（黑屏）。用 View 层 Runnable 做兜底跳转，
+    // 与 SplashScreen 内的延时跳转共用同一个幂等入口。
+    private val navigateRunnable = Runnable { navigateToMain() }
+    private var navigated = false
+
+    private fun navigateToMain() {
+        if (navigated || isFinishing || isDestroyed) return
+        navigated = true
+        try {
+            startActivity(Intent(this, MainActivity::class.java))
+        } finally {
+            finish()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -43,13 +59,18 @@ class SplashActivity : ComponentActivity() {
             LeChenMusicTheme(darkTheme = true) {
                 SplashScreen(
                     isLoggedIn = isLoggedIn,
-                    onFinished = {
-                        startActivity(Intent(this, MainActivity::class.java))
-                        finish()
-                    }
+                    onFinished = { navigateToMain() }
                 )
             }
         }
+
+        // 兜底：即使 Compose 协程因系统冻结/视图回收未运行，也保证 6 秒内进入主界面。
+        window.decorView.postDelayed(navigateRunnable, 6000L)
+    }
+
+    override fun onDestroy() {
+        window.decorView.removeCallbacks(navigateRunnable)
+        super.onDestroy()
     }
 }
 
