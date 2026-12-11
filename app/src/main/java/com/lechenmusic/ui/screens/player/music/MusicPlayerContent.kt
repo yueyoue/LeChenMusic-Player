@@ -36,6 +36,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -131,17 +134,54 @@ fun MusicPlayerContent(
             if (targetIndex in playlist.indices && targetIndex != currentIndex) {
                 playerManager.playFromSwipe(targetIndex)
             }
-        } else if (currentIndex in playlist.indices && currentIndex != targetIndex) {
-            // 非用户手势（状态恢复/同步动画被打断）：只把翻页位置对齐到实际播放歌曲，不触发切歌
-            pagerState.animateScrollToPage(currentIndex)
         }
+        // 这里刻意不再做 else if + animateScrollToPage：后台返回时 settledPage 可能仍停在旧页，
+        // 再发一次动画会和下面的 currentIndex 同步互相打断，动画卡在半途就是
+        // 「切后台听了几首回来，页面卡在两首歌中间」。对齐统一由 currentIndex 同步和 ON_RESUME 兜底负责。
     }
+
+    // 把最新的播放索引/歌单长度透传给生命周期回调，避免 DisposableEffect 捕获到旧值
+    val latestIndex by rememberUpdatedState(currentIndex)
+    val latestPlaylistSize by rememberUpdatedState(playlist.size)
 
     // When the current song changes externally (auto advance / notification / shuffle skip), sync pager
     LaunchedEffect(currentIndex) {
-        if (currentIndex in playlist.indices && currentIndex != pagerState.currentPage) {
-            pagerState.animateScrollToPage(currentIndex)
+        if (currentIndex in playlist.indices) {
+            val target = currentIndex.coerceAtMost(pagerState.pageCount - 1)
+            // 后台连续切歌会跨越多页：跨页动画被冻结后恢复极易停在两页之间，直接瞬移更稳。
+            // 相邻切歌仍走动画，保留正常上/下一首的滑动手感。
+            if (kotlin.math.abs(target - pagerState.currentPage) > 1) {
+                userSwipeDetected = false
+                pagerState.scrollToPage(target)
+            } else if (target != pagerState.currentPage) {
+                pagerState.animateScrollToPage(target)
+            }
         }
+    }
+
+    // 关键兜底：从后台回到前台时，强制把翻页器对齐到「正在播放」的那一页。
+    // 切后台时 animateScrollToPage 协程被系统冻结，pager 会停在两页之间；期间又切了几首歌，
+    // currentIndex 已变但动画没走完，回来就看到两首歌各露出一半。这里用 scrollToPage 瞬时对齐，
+    // 不走动画，彻底消除半页状态（手机/平板共用本组件，两端同时生效）。
+    val pagerAlignScope = rememberCoroutineScope()
+    val playerLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(playerLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                pagerAlignScope.launch {
+                    val size = latestPlaylistSize.coerceAtLeast(1)
+                    val target = latestIndex.coerceIn(0, size - 1)
+                    userSwipeDetected = false
+                    if (pagerState.currentPage != target ||
+                        kotlin.math.abs(pagerState.currentPosition - target.toFloat()) > 0.01f
+                    ) {
+                        pagerState.scrollToPage(target)
+                    }
+                }
+            }
+        }
+        playerLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { playerLifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // 点击歌手名：优先用服务端返回的真实歌手ID（OpenSubsonic artists[]），多歌手分别进各自歌手页

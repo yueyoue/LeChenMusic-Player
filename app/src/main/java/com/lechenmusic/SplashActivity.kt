@@ -35,15 +35,29 @@ class SplashActivity : ComponentActivity() {
     // 与 SplashScreen 内的延时跳转共用同一个幂等入口。
     private val navigateRunnable = Runnable { navigateToMain() }
     private var navigated = false
+    /** 兜底计时在后台到期：Android 10+ 禁止后台启动 Activity，记下来等回前台再跳 */
+    private var pendingNavigate = false
 
     private fun navigateToMain() {
         if (navigated || isFinishing || isDestroyed) return
+        // 后台时绝不 startActivity：系统从 Android 10 起会静默拦截，而下面的 finish()
+        // 照样执行，结果是任务栈被清空、用户回来只看到黑背景（清进程重开才恢复）。
+        if (lifecycle.currentState < androidx.lifecycle.Lifecycle.State.STARTED) {
+            pendingNavigate = true
+            return
+        }
         navigated = true
+        pendingNavigate = false
         try {
             startActivity(Intent(this, MainActivity::class.java))
         } finally {
             finish()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (pendingNavigate) navigateToMain()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

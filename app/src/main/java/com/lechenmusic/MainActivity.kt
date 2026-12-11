@@ -81,33 +81,39 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         /**
-         * 长时间后台阈值：超过此时长回到前台时主动重建 Activity。
+         * 后台超过该时长回到前台时重建 Activity，兜底系统回收视图层级导致的黑屏。
          *
-         * 根因：APP 暂停播放后前台播放服务仍在，进程不会被系统杀死；但系统在内存紧张时
-         * 会回收处于 stopped 状态 Activity 的视图层级（Compose 内容），只留下 Activity
-         * 实例和 window（window 背景色由 Theme.kt 设置，所以看到的是纯深色空白页）。
-         * 用户几小时后回来只走 onRestart → onStart → onResume，不会重新执行
-         * onCreate/setContent，界面因此无法恢复。强制 recreate 会重新走完整的
-         * onCreate → setContent，界面必然重建。
+         * 根因：前台播放服务让进程一直存活，系统在内存紧张时会回收 stopped Activity 的
+         * 视图层级（Compose 内容），只留下 Activity 实例和 window（背景是主题深色，所以
+         * 看起来就是整屏黑）。用户回来只走 onRestart → onStart → onResume，不会再执行
+         * onCreate/setContent，界面无法自行恢复。
+         *
+         * 相比上一版的两处改进：
+         * 1) 阈值 5 分钟 → 1 分钟：实际「放一会儿再打开」往往不足 5 分钟，旧版覆盖不到；
+         * 2) 改在 onPause/onResume 配对计时：锁屏、通知栏/最近任务返回都会走 onResume，
+         *    比只在 onRestart 判断更可靠；recreate 前清空 ViewModelStore，避免旧的
+         *    「已加载」状态让重建后的页面依然是空的。播放状态在 Application 单例的
+         *    MusicPlayerManager 里，不受 ViewModel 清除影响。
          */
-        private const val LONG_BACKGROUND_THRESHOLD_MS = 5 * 60 * 1000L
+        private const val BACKGROUND_RECREATE_THRESHOLD_MS = 60 * 1000L
     }
 
-    /** 最后一次进入后台的时间戳；0 表示当前在前台 */
-    private var lastStopTimeMs = 0L
+    /** 最后一次离开前台的时间戳；0 表示当前在前台 */
+    private var lastBackgroundTimeMs = 0L
 
-    override fun onStop() {
-        super.onStop()
-        lastStopTimeMs = System.currentTimeMillis()
+    override fun onPause() {
+        super.onPause()
+        lastBackgroundTimeMs = System.currentTimeMillis()
     }
 
-    override fun onRestart() {
-        super.onRestart()
-        val stoppedAt = lastStopTimeMs
-        lastStopTimeMs = 0L
-        if (stoppedAt > 0L && System.currentTimeMillis() - stoppedAt >= LONG_BACKGROUND_THRESHOLD_MS) {
-            // post 到主线程队列执行：不能依赖 window.decorView.post（视图层级已被系统回收时
-            // decorView 可能未 attach，post 不会执行），也不能在生命周期回调里直接 recreate。
+    override fun onResume() {
+        super.onResume()
+        val leftAt = lastBackgroundTimeMs
+        lastBackgroundTimeMs = 0L
+        if (leftAt > 0L && System.currentTimeMillis() - leftAt >= BACKGROUND_RECREATE_THRESHOLD_MS) {
+            viewModelStore.clear()
+            // post 到主线程队尾，不打断本次 onResume 的生命周期分发；
+            // 不能依赖 decorView.post——视图层级被回收时它可能根本没 attach。
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 if (!isFinishing && !isDestroyed) recreate()
             }
