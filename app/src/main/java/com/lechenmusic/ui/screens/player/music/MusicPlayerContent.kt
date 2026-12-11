@@ -172,8 +172,11 @@ fun MusicPlayerContent(
                     val size = latestPlaylistSize.coerceAtLeast(1)
                     val target = latestIndex.coerceIn(0, size - 1)
                     userSwipeDetected = false
+                    // Compose 1.6 的 PagerState 没有 currentPosition，用「当前页 + 页内偏移」算出连续位置，
+                    // 才能判断出动画是否停在两页之间（偏移不为 0）。
+                    val pagerPosition = pagerState.currentPage.toFloat() + pagerState.currentPageOffsetFraction
                     if (pagerState.currentPage != target ||
-                        kotlin.math.abs(pagerState.currentPosition - target.toFloat()) > 0.01f
+                        kotlin.math.abs(pagerPosition - target.toFloat()) > 0.01f
                     ) {
                         pagerState.scrollToPage(target)
                     }
