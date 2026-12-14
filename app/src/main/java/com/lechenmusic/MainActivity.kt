@@ -86,14 +86,21 @@ class MainActivity : ComponentActivity() {
          * 根因：前台播放服务让进程一直存活，系统在内存紧张时会回收 stopped Activity 的
          * 视图层级（Compose 内容），只留下 Activity 实例和 window（背景是主题深色，所以
          * 看起来就是整屏黑）。用户回来只走 onRestart → onStart → onResume，不会再执行
-         * onCreate/setContent，界面无法自行恢复。
+         * onCreate/setContent，界面无法自行恢复。recreate() 会重新走完整的
+         * onCreate → setContent，视图层级必然重建。
          *
-         * 相比上一版的两处改进：
-         * 1) 阈值 5 分钟 → 1 分钟：实际「放一会儿再打开」往往不足 5 分钟，旧版覆盖不到；
-         * 2) 改在 onPause/onResume 配对计时：锁屏、通知栏/最近任务返回都会走 onResume，
-         *    比只在 onRestart 判断更可靠；recreate 前清空 ViewModelStore，避免旧的
-         *    「已加载」状态让重建后的页面依然是空的。播放状态在 Application 单例的
-         *    MusicPlayerManager 里，不受 ViewModel 清除影响。
+         * 阈值 1 分钟：实际「放一会儿再打开」常不足 5 分钟；改在 onPause/onResume 配对
+         * 计时，锁屏、通知栏/最近任务返回都能覆盖。
+         *
+         * ⚠️ 绝对不要在这里调用 viewModelStore.clear()！
+         * Navigation Compose 的 NavController 通过 LocalViewModelStoreOwner 把每个
+         * backStackEntry 的 ViewModelStore 挂在当前 Activity 的 ViewModelStore 上；
+         * 在 Activity 仍存活、NavHost 仍在组合树中时手动 clear()，会把这些状态清掉，
+         * 而 NavController 自身还记着 graph 已设置。下一帧重组时 NavHost 重新调用
+         * setViewModelStore，就会抛出
+         * "ViewModelStore should be set before setGraph call"（v1.8.3 熄屏返回闪退）。
+         * recreate() 本身会创建全新的 Activity/NavController，不需要也不允许手动 clear。
+         * 播放状态在 Application 单例 MusicPlayerManager 里，本来就不受 ViewModel 影响。
          */
         private const val BACKGROUND_RECREATE_THRESHOLD_MS = 60 * 1000L
     }
@@ -111,7 +118,8 @@ class MainActivity : ComponentActivity() {
         val leftAt = lastBackgroundTimeMs
         lastBackgroundTimeMs = 0L
         if (leftAt > 0L && System.currentTimeMillis() - leftAt >= BACKGROUND_RECREATE_THRESHOLD_MS) {
-            viewModelStore.clear()
+            // 只重建视图层级，绝不能 clear ViewModelStore：
+            // 那会破坏 Navigation 的 graph/ViewModelStore 契约，导致重组时闪退。
             // post 到主线程队尾，不打断本次 onResume 的生命周期分发；
             // 不能依赖 decorView.post——视图层级被回收时它可能根本没 attach。
             android.os.Handler(android.os.Looper.getMainLooper()).post {

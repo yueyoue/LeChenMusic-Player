@@ -25,8 +25,8 @@ android {
         applicationId = "com.lechenmusic"
         minSdk = 26
         targetSdk = 34
-        versionCode = 74
-        versionName = "1.8.3"
+        versionCode = 75
+        versionName = "1.8.4"
         vectorDrawables.useSupportLibrary = true
     }
 
